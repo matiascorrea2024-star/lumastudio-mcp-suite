@@ -36,10 +36,19 @@ npm test
 }
 ```
 
+## Glama MCP Server Listing
+
+[![lumastudio-mcp-suite MCP server](https://glama.ai/mcp/servers/@matiascorrea2024-star/lumastudio-mcp-suite/badges/score.svg)](https://glama.ai/mcp/servers/@matiascorrea2024-star/lumastudio-mcp-suite)
+
+Before installing locally, visit the [LumaStudio MCP Suite listing on Glama](https://glama.ai/mcp/servers/@matiascorrea2024-star/lumastudio-mcp-suite) to:
+
+- Browse all 8 tools and check the automated security/quality score
+- Test the server online using [MCP Inspector](https://glama.ai/mcp/inspector)
+
 ## Companion Browser Tools & Native Remediation Kits (By LumaStudio)
 
 - **Free Browser-Local Tool Hub (zero signup):** https://matiascorrea2024-star.github.io/lumastudio-seo-tools/
-- **Bulk Cloud APIs (12 Pay-Per-Event Apify Actors):** https://apify.com/lunastudio
+- **Bulk Cloud APIs (17 Pay-Per-Event Apify Actors):** https://apify.com/lunastudio
 - **Agency n8n Automation Pack (6 Production Workflows, $29 once):** https://matiascorrea6.gumroad.com/l/scpml
 - **All-Access Founder Lifetime Bundle ($49 once):** https://matiascorrea6.gumroad.com/l/pirmr
 - **VeilMark** (True Burn-In PDF Redaction + Reversible AI PII Vault): https://veilmark-studio.surge.sh/
