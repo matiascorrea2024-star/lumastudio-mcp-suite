@@ -4,9 +4,12 @@
  * Compatible with Claude Desktop, Cursor, Windsurf, VS Code Copilot & Antigravity.
  */
 import readline from 'node:readline';
-import { redactPii, restorePii, calcPaymentFees, auditSeoMetaRobots, auditShopifyStore } from './tools.js';
+import {
+  redactPii, restorePii, calcPaymentFees, auditSeoMetaRobots, auditShopifyStore,
+  auditGeoLlmsTxt, auditDnsEmailAuth, detectTechStack,
+} from './tools.js';
 
-const SERVER_INFO = { name: 'lumastudio-mcp-suite', version: '1.0.0' };
+const SERVER_INFO = { name: 'lumastudio-mcp-suite', version: '1.1.0' };
 const PROTOCOL_VERSION = '2024-11-05';
 
 const TOOL_DEFS = [
@@ -76,6 +79,39 @@ const TOOL_DEFS = [
       },
       required: ['url']
     }
+  },
+  {
+    name: 'audit_geo_llms_txt',
+    description: 'Audit any public domain for AI Search (GEO) readiness: /llms.txt, /llms-full.txt, RFC-9309 robots.txt rules for 10 AI crawlers (GPTBot, OAI-SearchBot, PerplexityBot, ClaudeBot), JSON-LD Schema.org richness, and 0-100 GEO score.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Public HTTP/HTTPS domain URL to audit.' }
+      },
+      required: ['url']
+    }
+  },
+  {
+    name: 'audit_dns_email_auth',
+    description: 'Audit live DNS email deliverability for any public domain: MX records, SPF (RFC 7208 10-lookup check), DMARC (RFC 7489 apex fallback & policy), and CAA records.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        domain: { type: 'string', description: 'Public domain name, URL, or email address to audit.' }
+      },
+      required: ['domain']
+    }
+  },
+  {
+    name: 'detect_tech_stack',
+    description: 'Detect ecommerce platform, CMS, frontend framework, analytics pixels, marketing automation, payment gateways, and CDN/hosting stack for any public URL.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Public HTTP/HTTPS website URL to fingerprint.' }
+      },
+      required: ['url']
+    }
   }
 ];
 
@@ -106,7 +142,10 @@ async function processSingle(req) {
   if (method === 'tools/call') {
     const name = params?.name;
     const args = (params && typeof params.arguments === 'object' && params.arguments !== null) ? params.arguments : {};
-    const validTools = new Set(['redact_pii', 'restore_pii', 'calc_payment_fees', 'audit_seo_meta_robots', 'audit_shopify_gmc_eaa']);
+    const validTools = new Set([
+      'redact_pii', 'restore_pii', 'calc_payment_fees', 'audit_seo_meta_robots',
+      'audit_shopify_gmc_eaa', 'audit_geo_llms_txt', 'audit_dns_email_auth', 'detect_tech_stack',
+    ]);
     if (!validTools.has(name)) {
       return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${String(name)}` } };
     }
@@ -117,6 +156,9 @@ async function processSingle(req) {
       else if (name === 'calc_payment_fees') data = calcPaymentFees(args);
       else if (name === 'audit_seo_meta_robots') data = await auditSeoMetaRobots(args);
       else if (name === 'audit_shopify_gmc_eaa') data = await auditShopifyStore(args);
+      else if (name === 'audit_geo_llms_txt') data = await auditGeoLlmsTxt(args);
+      else if (name === 'audit_dns_email_auth') data = await auditDnsEmailAuth(args);
+      else if (name === 'detect_tech_stack') data = await detectTechStack(args);
 
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] } };
     } catch (err) {

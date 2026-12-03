@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   redactPii, restorePii, calcPaymentFees,
-  parseRobotsTxt, isViewportZoomLocked, normalizePublicUrl, isPrivateIp
+  parseRobotsTxt, isViewportZoomLocked, normalizePublicUrl, isPrivateIp,
+  parseRobotsForAiBots, normalizeDomainOnly,
 } from '../src/tools.js';
 
 // 1. PII Redaction & Collision-Proof Restoration (incl. tricky customTerms & emails)
@@ -46,10 +47,22 @@ assert.equal(isViewportZoomLocked('width=device-width, user-scalable=no'), true)
 assert.equal(parseRobotsTxt('User-agent: *\n# block\nDisallow:/\n').disallowAll, true);
 assert.equal(parseRobotsTxt('User-agent: *\nDisallow: /\nAllow: /\n').disallowAll, false);
 
+const pkgRoot = new URL('..', import.meta.url);
 // 6. MCP stdio null / malformed JSON resilience (must NEVER crash)
-const outNull = execFileSync('node', ['src/server.js'], { input: 'null\n{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nope"}}\n', encoding: 'utf8' });
+const outNull = execFileSync('node', ['src/server.js'], { cwd: pkgRoot, input: 'null\n{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nope"}}\n', encoding: 'utf8' });
 const lines = outNull.trim().split('\n').map((l) => JSON.parse(l));
 assert.equal(lines[0].error.code, -32600);
 assert.equal(lines[1].error.code, -32602);
 
-console.log('ALL HARDENED LUMASTUDIO-MCP-SUITE TESTS PASSED (100%)');
+// 7. v1.1.0 GEO AI-bot robots.txt parser, DNS domain normalizer & 8-tool manifest
+const botPol = parseRobotsForAiBots('User-agent: GPTBot\nDisallow: /\nUser-agent: OAI-SearchBot\nAllow: /\nUser-agent: *\nAllow: /\n');
+assert.equal(botPol.GPTBot, 'blocked');
+assert.equal(botPol['OAI-SearchBot'], 'allowed');
+assert.equal(botPol.PerplexityBot, 'allowed');
+assert.equal(normalizeDomainOnly('alice@Example.COM'), 'example.com');
+assert.equal(normalizeDomainOnly('http://localhost:3000'), null);
+assert.equal(normalizeDomainOnly('127.0.0.1'), null);
+const listOut = execFileSync('node', ['src/server.js'], { cwd: pkgRoot, input: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', encoding: 'utf8' });
+assert.equal(JSON.parse(listOut.trim()).result.tools.length, 8);
+
+console.log('ALL HARDENED LUMASTUDIO-MCP-SUITE v1.1.0 TESTS PASSED (100%)');

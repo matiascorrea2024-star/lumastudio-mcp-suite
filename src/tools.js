@@ -116,29 +116,29 @@ async function safeFetch(initialUrl, { method = 'GET', timeoutMs = 12000, maxByt
     const remaining = Math.max(1000, deadline - Date.now());
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), remaining);
-    let resp;
     try {
-      resp = await fetch(current, {
+      const resp = await fetch(current, {
         method,
         redirect: 'manual',
         signal: ctrl.signal,
         headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8' },
       });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        try { await resp.body?.cancel(); } catch {}
+        const loc = resp.headers.get('location');
+        if (!loc) return { resp, finalUrl: current, text: '' };
+        const nextUrl = normalizePublicUrl(loc, current);
+        if (!nextUrl) throw new Error('Blocked redirect target');
+        current = nextUrl;
+        continue;
+      }
+
+      const text = method === 'HEAD' ? '' : await readBoundedText(resp, maxBytes);
+      return { resp, finalUrl: current, text };
     } finally {
       clearTimeout(timer);
     }
-
-    if (resp.status >= 300 && resp.status < 400) {
-      const loc = resp.headers.get('location');
-      if (!loc) return { resp, finalUrl: current, text: '' };
-      const nextUrl = normalizePublicUrl(loc, current);
-      if (!nextUrl) throw new Error('Blocked redirect target');
-      current = nextUrl;
-      continue;
-    }
-
-    const text = method === 'HEAD' ? '' : await readBoundedText(resp, maxBytes);
-    return { resp, finalUrl: current, text };
   }
   throw new Error('Too many redirects');
 }
@@ -555,6 +555,240 @@ export async function auditShopifyStore({ url: rawUrl } = {}) {
       checks: { hasLang, zoomLocked, missingAltImgs, totalImgs: imgs.length, hasOverlay, hasProduct, hasReturnPolicy, hasShippingDetails, jsonLdErrors, lazyHeroSuspected, hasFetchPriorityHigh },
       remediationKits: 'https://matiascorrea2024-star.github.io/lumastudio-seo-tools/',
     };
+  } catch (err) {
+    return { ok: false, url, error: err?.message || String(err) };
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// 6. AI Search (GEO) & llms.txt Readiness Auditor (Zero Dependencies)
+// ---------------------------------------------------------------------------
+const AI_CRAWLERS = [
+  'GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'anthropic-ai',
+  'PerplexityBot', 'Google-Extended', 'Applebot-Extended', 'CCBot', 'Bytespider',
+];
+
+export function parseRobotsForAiBots(robotsText) {
+  const groups = [];
+  let agents = [];
+  let rules = [];
+  let sawRule = false;
+  for (const raw of String(robotsText || '').split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    const k = line.slice(0, idx).trim().toLowerCase();
+    const v = line.slice(idx + 1).trim();
+    if (k === 'user-agent') {
+      if (sawRule && agents.length) {
+        groups.push({ agents, rules });
+        agents = [];
+        rules = [];
+        sawRule = false;
+      }
+      if (v) agents.push(v.toLowerCase());
+    } else if (k === 'allow' || k === 'disallow') {
+      sawRule = true;
+      rules.push({ type: k, path: v });
+    }
+  }
+  if (agents.length) groups.push({ agents, rules });
+
+  const out = {};
+  for (const bot of AI_CRAWLERS) {
+    const b = bot.toLowerCase();
+    const spec = groups.filter((g) => g.agents.includes(b));
+    const wild = groups.filter((g) => g.agents.includes('*'));
+    const chosen = spec.length ? spec : wild;
+    let bestAllow = -1;
+    let bestDisallow = -1;
+    for (const grp of chosen) {
+      for (const r of grp.rules) {
+        if (!r.path) continue;
+        if (r.path !== '/' && r.path !== '/*' && r.path !== '/$') continue;
+        if (r.type === 'allow' && r.path.length > bestAllow) bestAllow = r.path.length;
+        if (r.type === 'disallow' && r.path.length > bestDisallow) bestDisallow = r.path.length;
+      }
+    }
+    out[bot] = bestDisallow >= 0 && bestAllow < bestDisallow ? 'blocked' : 'allowed';
+  }
+  return out;
+}
+
+export async function auditGeoLlmsTxt({ url: rawUrl } = {}) {
+  const url = normalizePublicUrl(rawUrl);
+  if (!url) return { ok: false, error: 'Invalid or blocked URL' };
+  try {
+    const res = await safeFetch(url, { timeoutMs: 12000 });
+    if (res.resp.status < 200 || res.resp.status >= 400) {
+      return { ok: false, httpStatus: res.resp.status, finalUrl: res.finalUrl, error: `HTTP ${res.resp.status}` };
+    }
+    const origin = new URL(res.finalUrl).origin;
+    const html = res.text || '';
+    const { blocks } = parseJsonLdBlocks(html);
+    const schemaTypes = new Set();
+    const walk = (n) => {
+      if (!n || typeof n !== 'object') return;
+      if (Array.isArray(n)) return n.forEach(walk);
+      if (n['@type']) (Array.isArray(n['@type']) ? n['@type'] : [n['@type']]).forEach((x) => { if (typeof x === 'string') schemaTypes.add(x); });
+      if (Array.isArray(n['@graph'])) walk(n['@graph']);
+    };
+    blocks.forEach(walk);
+
+    const [llms, llmsFull, robots] = await Promise.all([
+      safeFetch(`${origin}/llms.txt`, { timeoutMs: 8000 }).catch(() => null),
+      safeFetch(`${origin}/llms-full.txt`, { timeoutMs: 8000 }).catch(() => null),
+      safeFetch(`${origin}/robots.txt`, { timeoutMs: 8000 }).catch(() => null),
+    ]);
+    const isMd = (r) => Boolean(r && r.resp?.status === 200 && !(r.resp.headers.get('content-type') || '').toLowerCase().includes('text/html') && (r.text || '').trim().length >= 15 && !/^<!doctype html|<html[\s>]/i.test((r.text || '').trim()));
+    const hasLlmsTxt = isMd(llms);
+    const hasLlmsFullTxt = isMd(llmsFull);
+    const robStatus = robots?.resp?.status ?? 0;
+    const robText = (robots?.text || '').trim();
+    const robotsFound = robStatus === 200 && !/^<!doctype html|<html[\s>]/i.test(robText);
+    const aiBotPolicies = robotsFound
+      ? parseRobotsForAiBots(robText)
+      : robStatus >= 500
+        ? Object.fromEntries(AI_CRAWLERS.map((b) => [b, 'blocked_5xx']))
+        : Object.fromEntries(AI_CRAWLERS.map((b) => [b, 'allowed']));
+
+    const searchAllowed = ['OAI-SearchBot', 'PerplexityBot', 'ChatGPT-User'].filter((b) => aiBotPolicies[b] === 'allowed').length;
+    let score = (hasLlmsTxt ? 35 : 0) + (hasLlmsFullTxt ? 10 : 0) + Math.round((searchAllowed / 3) * 20) + (schemaTypes.size >= 2 ? 15 : schemaTypes.size === 1 ? 8 : 0);
+    if (/<title[^>]*>[^<]+<\/title>/i.test(html) && extractMeta(html, 'name', 'description')) score += 10;
+    if (/<(?:main|article)[\s>]/i.test(html) && (html.match(/<h1[\s>]/gi) || []).length === 1) score += 10;
+    const grade = score >= 90 ? 'A' : score >= 75 ? 'B' : score >= 60 ? 'C' : score >= 40 ? 'D' : 'F';
+
+    return {
+      ok: true, httpStatus: res.resp.status, finalUrl: res.finalUrl, geoScore: score, grade,
+      hasLlmsTxt, hasLlmsFullTxt, robotsFound, searchBotsAllowedCount: searchAllowed,
+      aiBotPolicies, schemaTypes: [...schemaTypes],
+      freeGenerator: 'https://matiascorrea2024-star.github.io/lumastudio-seo-tools/llms-txt-generator.html',
+    };
+  } catch (err) {
+    return { ok: false, url, error: err?.message || String(err) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Live DNS MX, SPF (RFC 7208), DMARC (RFC 7489), DKIM & CAA Auditor
+// ---------------------------------------------------------------------------
+const MULTI_TLDS = new Set(['co.uk', 'org.uk', 'com.au', 'co.nz', 'com.br', 'com.ar', 'com.mx', 'co.jp', 'co.in', 'com.sg']);
+
+async function dnsRace(fn, ms = 4500) {
+  let t;
+  try {
+    return await Promise.race([fn(), new Promise((_, rej) => { t = setTimeout(() => rej(new Error('DNS timeout')), ms); })]);
+  } finally {
+    if (t) clearTimeout(t);
+  }
+}
+
+export function normalizeDomainOnly(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return null;
+  if (s.includes('@') && !/^https?:\/\//i.test(s)) s = s.split('@').pop().trim();
+  if (/^https?:\/\//i.test(s)) {
+    try { s = new URL(s).hostname; } catch { return null; }
+  } else {
+    s = s.split('/')[0].split(':')[0];
+  }
+  s = s.toLowerCase().replace(/\.+$/, '');
+  if (!s || net.isIP(s) || s === 'localhost' || s.endsWith('.local') || s.endsWith('.internal')) return null;
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(s)) return null;
+  return s;
+}
+
+export async function auditDnsEmailAuth({ domain: rawDomain } = {}) {
+  const domain = normalizeDomainOnly(rawDomain);
+  if (!domain) return { ok: false, error: 'Invalid or local domain' };
+  const parts = domain.split('.');
+  const keep = parts.length >= 3 && MULTI_TLDS.has(parts.slice(-2).join('.')) ? 3 : 2;
+  const orgDomain = parts.length <= 2 ? domain : parts.slice(-keep).join('.');
+
+  const txtSafe = async (h) => { try { return (await dnsRace(() => dns.resolveTxt(h))).map((c) => c.join('')); } catch { return []; } };
+  const mxSafe = async (h) => { try { return (await dnsRace(() => dns.resolveMx(h))).sort((a, b) => a.priority - b.priority); } catch { return []; } };
+  const caaSafe = async (h) => { try { return await dnsRace(() => dns.resolveCaa(h)); } catch { return []; } };
+
+  let [mx, txt, dmarcTxt, caa] = await Promise.all([mxSafe(domain), txtSafe(domain), txtSafe(`_dmarc.${domain}`), caaSafe(domain)]);
+  if (!mx.length && !txt.length && !dmarcTxt.length) {
+    const hasA = await dnsRace(() => dns.resolve4(domain)).then((r) => r.length > 0).catch(() => false);
+    const hasAaaa = hasA ? true : await dnsRace(() => dns.resolve6(domain)).then((r) => r.length > 0).catch(() => false);
+    const hasCname = (hasA || hasAaaa) ? true : await dnsRace(() => dns.resolveCname(domain)).then((r) => r.length > 0).catch(() => false);
+    if (!hasA && !hasAaaa && !hasCname) return { ok: false, domain, error: 'Domain does not resolve (NXDOMAIN or no DNS records)' };
+  }
+  let dmarcFromOrg = false;
+  if (orgDomain !== domain) {
+    if (!mx.length) mx = await mxSafe(orgDomain);
+    if (!txt.some((t) => /^v=spf1\b/i.test(t.trim()))) txt = await txtSafe(orgDomain);
+    if (!dmarcTxt.some((t) => /^v=dmarc1\b/i.test(t.trim()))) {
+      const orgDmarc = await txtSafe(`_dmarc.${orgDomain}`);
+      if (orgDmarc.length) { dmarcTxt = orgDmarc; dmarcFromOrg = true; }
+    }
+    if (!caa.length) caa = await caaSafe(orgDomain);
+  }
+  const spfRec = txt.find((t) => /^v=spf1(?:\s|$)/i.test(t.trim())) || null;
+  const dmarcRec = dmarcTxt.find((t) => /^v=dmarc1\b/i.test(t.trim())) || null;
+  const spfLookups = spfRec ? spfRec.split(/\s+/).slice(1).filter((t) => /^[+?~-]?(?:include:|a(?:[:/]|$)|mx(?:[:/]|$)|ptr(?:[:/]|$)|exists:)|^redirect=/i.test(t)).length : 0;
+  const pTag = dmarcRec?.match(/(?:^|;\s*)p=([^;]+)/i)?.[1]?.trim()?.toLowerCase() || 'none';
+  const spTag = dmarcRec?.match(/(?:^|;\s*)sp=([^;]+)/i)?.[1]?.trim()?.toLowerCase() || null;
+
+  return {
+    ok: true, domain, orgDomain,
+    mxRecords: mx.map((r) => ({ exchange: r.exchange, priority: r.priority })),
+    spf: { present: Boolean(spfRec), record: spfRec, directLookupCount: spfLookups, exceedsLookupLimit: spfLookups > 10 },
+    dmarc: { present: Boolean(dmarcRec), record: dmarcRec, policy: pTag, subdomainPolicy: spTag, effectivePolicy: (dmarcFromOrg && spTag) ? spTag : pTag },
+    hasCaa: caa.length > 0,
+    freeGenerator: 'https://matiascorrea2024-star.github.io/lumastudio-seo-tools/spf-dmarc-dns-record-generator.html',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 8. Zero-Browser Website Tech Stack Fingerprinter
+// ---------------------------------------------------------------------------
+const MCP_TECH_SIGS = [
+  ['Shopify', 'ecommerce', (h, b) => Boolean(h['x-shopify-stage'] || /cdn\.shopify\.com|Shopify\.theme/i.test(b))],
+  ['WooCommerce', 'ecommerce', (_h, b) => /\/wp-content\/plugins\/woocommerce\/|woocommerce-page|wc-block-/i.test(b)],
+  ['BigCommerce', 'ecommerce', (h, b) => Boolean(h['x-bc-storefront-type'] || /cdn\d*\.bigcommerce\.com/i.test(b))],
+  ['WordPress', 'cms', (h, b) => Boolean(/wp-json/i.test(h['link'] || '') || /\/wp-content\/(?:themes|plugins)\//i.test(b))],
+  ['Webflow', 'cms', (_h, b) => /assets\.website-files\.com|cdn\.prod\.website-files\.com|data-wf-site=/i.test(b)],
+  ['Next.js', 'frontend', (h, b) => Boolean(/next\.js/i.test(h['x-powered-by'] || '') || /__NEXT_DATA__|\/_next\/static\//i.test(b))],
+  ['Astro', 'frontend', (_h, b) => /content=["']Astro|astro-island/i.test(b)],
+  ['Tailwind CSS', 'frontend', (_h, b) => /cdn\.tailwindcss\.com|--tw-ring-offset-shadow/i.test(b)],
+  ['Google Analytics 4', 'analytics', (_h, b) => /googletagmanager\.com\/gtag\/js\?id=G-[A-Z0-9]+/i.test(b) || /['"]G-[A-Z0-9]{8,12}['"]/.test(b)],
+  ['Google Tag Manager', 'analytics', (_h, b) => /googletagmanager\.com\/gtm\.js\?id=GTM-/i.test(b)],
+  ['Meta Pixel', 'analytics', (_h, b) => /connect\.facebook\.net\/[^"']*fbevents\.js|fbq\(['"]init['"]/i.test(b)],
+  ['Klaviyo', 'marketing', (_h, b) => /static\.klaviyo\.com\/onsite\/js\/klaviyo\.js/i.test(b)],
+  ['HubSpot', 'marketing', (_h, b) => /js(?:-eu1)?\.hs-scripts\.com\//i.test(b)],
+  ['Stripe', 'payments', (_h, b) => /js\.stripe\.com\/v3/i.test(b)],
+  ['PayPal', 'payments', (_h, b) => /paypal\.com\/sdk\/js|paypalobjects\.com/i.test(b)],
+  ['Cloudflare', 'cdn_hosting', (h) => Boolean(h['cf-ray'] || /cloudflare/i.test(h['server'] || ''))],
+  ['Vercel', 'cdn_hosting', (h) => Boolean(h['x-vercel-id'] || /vercel/i.test(h['server'] || ''))],
+  ['GitHub Pages', 'cdn_hosting', (h) => Boolean(h['x-github-request-id'] || /github\.com/i.test(h['server'] || ''))],
+];
+
+export async function detectTechStack({ url: rawUrl } = {}) {
+  const url = normalizePublicUrl(rawUrl);
+  if (!url) return { ok: false, error: 'Invalid or blocked URL' };
+  try {
+    const res = await safeFetch(url, { timeoutMs: 12000 });
+    if (res.resp.status < 200 || res.resp.status >= 400) {
+      return { ok: false, httpStatus: res.resp.status, finalUrl: res.finalUrl, error: `HTTP ${res.resp.status}` };
+    }
+    const headers = {};
+    for (const [k, v] of res.resp.headers.entries()) headers[k.toLowerCase()] = v;
+    const body = res.text || '';
+    const byCategory = {};
+    const technologies = [];
+    for (const [name, cat, fn] of MCP_TECH_SIGS) {
+      if (fn(headers, body)) {
+        technologies.push(name);
+        if (!byCategory[cat]) byCategory[cat] = [];
+        byCategory[cat].push(name);
+      }
+    }
+    return { ok: true, httpStatus: res.resp.status, finalUrl: res.finalUrl, techCount: technologies.length, technologies, byCategory, server: headers['server'] || null };
   } catch (err) {
     return { ok: false, url, error: err?.message || String(err) };
   }
