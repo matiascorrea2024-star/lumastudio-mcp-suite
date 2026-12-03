@@ -1,0 +1,36 @@
+{
+  "name": "lumastudio-mcp-suite",
+  "version": "1.0.0",
+  "description": "Zero-dependency local MCP Server for AI agents: reversible PII redaction (VeilMark), Shopify GMC/EU EAA/LCP store auditing, SEO/Open Graph/robots.txt inspection, and penny-exact Stripe/PayPal/Etsy fee math.",
+  "type": "module",
+  "bin": {
+    "lumastudio-mcp": "./src/server.js"
+  },
+  "main": "./src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node test/test.js"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "pii-redaction",
+    "shopify",
+    "wcag",
+    "eu-eaa",
+    "seo-audit",
+    "stripe-fees",
+    "etsy-fees"
+  ],
+  "author": "Matias Correa <matiascorrea2024@gmail.com>",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/matiascorrea2024-star/lumastudio-mcp-suite.git"
+  },
+  "homepage": "https://matiascorrea2024-star.github.io/lumastudio-seo-tools/"
+}
